@@ -18,6 +18,7 @@ void runPacketTests(void);
 void runParseTests(void);
 void runTransportTests(void);
 void runOutputTests(void);
+void runCliTests(void);
 extern const char testAggressiveHex[];
 extern const char testMainHex[];
 extern const char testResponseHex[];

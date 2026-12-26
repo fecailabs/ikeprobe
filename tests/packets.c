@@ -254,6 +254,7 @@ int main(void)
     runParseTests();
     runTransportTests();
     runOutputTests();
+    runCliTests();
     testSummary();
     return testFailures == 0 ? 0 : 1;
 }
