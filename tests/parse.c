@@ -1,6 +1,7 @@
 #include <string.h>
 #include "tests.h"
 #include "isakmp.h"
+#include "probe.h"
 
 const char testResponseHex[] =
     "0102030405060708" "a1b2c3d4e5f60718" "01" "10" "04" "00" "00000000" "000000a4"
@@ -136,6 +137,69 @@ static void testSaTailRejection(void)
     testCheckInt(isakmpParseSa(padded + ISAKMPGENLEN, bodyLength + 3, &proposal), -1, "sa parse rejects trailing bytes");
 }
 
+static void testVendorTable(void)
+{
+    uint8_t packet[ISAKMPMAXLEN];
+    size_t length = 0;
+    testHexDecode(testResponseHex, packet, sizeof packet, &length);
+    struct parsedPayload payloads[32];
+    int count = isakmpParsePayloads(packet, length, payloads, 32);
+    testCheckInt(count, 6, "vendor fixture payload count");
+    if (count != 6)
+    {
+        return;
+    }
+    testCheckStr(probeVendorMatch(payloads[4].data, payloads[4].length), "Cisco Unity", "vendor match cisco unity");
+    testCheckStr(probeVendorMatch(payloads[5].data, payloads[5].length), "RFC 3947 NAT traversal", "vendor match rfc 3947");
+
+    size_t tableCount = 0;
+    const struct vendorSignature *table = probeVendorTable(&tableCount);
+    testCheck(tableCount >= 8, "vendor table has at least 8 entries");
+    int namesOk = 1;
+    int lengthsOk = 1;
+    for (size_t i = 0; i < tableCount; i++)
+    {
+        if (table[i].name == NULL || table[i].name[0] == 0)
+        {
+            namesOk = 0;
+        }
+        if (table[i].bytes == NULL || table[i].length < 3 || table[i].length > PROBEVIDLENMAX)
+        {
+            lengthsOk = 0;
+        }
+    }
+    testCheck(namesOk == 1, "vendor table names nonempty");
+    testCheck(lengthsOk == 1, "vendor table signature lengths sane");
+    int uniqueOk = 1;
+    for (size_t i = 0; i < tableCount && uniqueOk == 1; i++)
+    {
+        for (size_t j = i + 1; j < tableCount; j++)
+        {
+            size_t shared = table[i].length < table[j].length ? table[i].length : table[j].length;
+            if (memcmp(table[i].bytes, table[j].bytes, shared) == 0)
+            {
+                uniqueOk = 0;
+            }
+        }
+    }
+    testCheck(uniqueOk == 1, "vendor table signatures unique");
+
+    uint8_t checkpoint[24];
+    memcpy(checkpoint, table[8].bytes, table[8].length);
+    memset(checkpoint + table[8].length, 0x41, 4);
+    testCheckStr(probeVendorMatch(checkpoint, table[8].length + 4), "CheckPoint Firewall-1", "vendor match checkpoint with trailing bytes");
+    uint8_t nortel[12];
+    memcpy(nortel, table[9].bytes, table[9].length);
+    memset(nortel + table[9].length, 0x99, 5);
+    testCheckStr(probeVendorMatch(nortel, sizeof nortel), "Nortel Contivity", "vendor match nortel prefix");
+
+    uint8_t unknown[16];
+    memset(unknown, 0xab, sizeof unknown);
+    testCheck(probeVendorMatch(unknown, sizeof unknown) == NULL, "vendor match rejects unknown bytes");
+    testCheck(probeVendorMatch(table[6].bytes, 8) == NULL, "vendor match rejects truncated signature");
+    testCheck(probeVendorMatch(NULL, 0) == NULL, "vendor match rejects empty");
+}
+
 void runParseTests(void)
 {
     testResponseHeader();
@@ -143,4 +207,5 @@ void runParseTests(void)
     testParseRejections();
     testLifeRoundtrip();
     testSaTailRejection();
+    testVendorTable();
 }
