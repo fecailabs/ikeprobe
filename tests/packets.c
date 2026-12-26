@@ -253,6 +253,7 @@ int main(void)
     runPacketTests();
     runParseTests();
     runTransportTests();
+    runOutputTests();
     testSummary();
     return testFailures == 0 ? 0 : 1;
 }
