@@ -1,18 +1,20 @@
 CC ?= cc
 CFLAGS ?= -std=c11 -Wall -Wextra -Werror -O2
+CPPFLAGS ?= -D_POSIX_C_SOURCE=200809L
+RUNNER := runtests
 SRC := $(wildcard src/*.c)
 BIN := ikeprobe
 
-check: $(BIN) tests
-	./tests
+check: $(BIN) $(RUNNER)
+	./$(RUNNER)
 
-tests: $(SRC) $(wildcard tests/*.c)
-	$(CC) $(CFLAGS) -o tests $(wildcard tests/*.c) $(filter-out src/main.c,$(SRC))
+$(RUNNER): $(SRC) $(wildcard tests/*.c)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Isrc -o $(RUNNER) $(wildcard tests/*.c) $(filter-out src/main.c,$(SRC))
 
 $(BIN): $(SRC)
-	$(CC) $(CFLAGS) -o $(BIN) $(SRC)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -o $(BIN) $(SRC)
 
 clean:
-	rm -f $(BIN) tests
+	rm -f $(BIN) $(RUNNER)
 
 .PHONY: check clean
