@@ -251,6 +251,7 @@ static void testRandomFill(void)
 int main(void)
 {
     runPacketTests();
+    runParseTests();
     testSummary();
     return testFailures == 0 ? 0 : 1;
 }
