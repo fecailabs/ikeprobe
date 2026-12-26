@@ -16,6 +16,7 @@ int testHexDecode(const char *hex, uint8_t *out, size_t size, size_t *length);
 void testSummary(void);
 void runPacketTests(void);
 void runParseTests(void);
+void runTransportTests(void);
 extern const char testAggressiveHex[];
 extern const char testMainHex[];
 extern const char testResponseHex[];
