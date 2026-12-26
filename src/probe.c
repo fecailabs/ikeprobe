@@ -1,4 +1,10 @@
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include "probe.h"
 
 static const uint8_t vidRfc3947[] = {0x4a, 0x13, 0x1c, 0x81, 0x07, 0x03, 0x58, 0x45, 0x5c, 0x57, 0x28, 0xf2, 0x0e, 0x95, 0x45, 0x2f};
@@ -77,4 +83,134 @@ const char *probeStatusName(int status)
     default:
         return "unknown";
     }
+}
+
+int probeUdpSend(int fd, const uint8_t *data, size_t length)
+{
+    ssize_t count = send(fd, data, length, 0);
+    return (count == (ssize_t)length) ? 0 : -1;
+}
+
+int probeUdpRecv(int fd, uint8_t *data, size_t size, int timeoutMs, size_t *received)
+{
+    struct pollfd descriptor;
+    descriptor.fd = fd;
+    descriptor.events = POLLIN;
+    descriptor.revents = 0;
+    int ready = poll(&descriptor, 1, timeoutMs);
+    if (ready < 0)
+    {
+        return -1;
+    }
+    if (ready == 0)
+    {
+        return 1;
+    }
+    ssize_t count = recv(fd, data, size, 0);
+    if (count < 0)
+    {
+        return -1;
+    }
+    if (received != NULL)
+    {
+        *received = (size_t)count;
+    }
+    return 0;
+}
+
+void probeUdpClose(int fd)
+{
+    if (fd >= 0)
+    {
+        close(fd);
+    }
+}
+
+int probeUdpConnect(const char *host, int port, struct probeTransport *transport)
+{
+    struct addrinfo hints;
+    struct addrinfo *addresses = NULL;
+    char portText[16];
+    memset(&hints, 0, sizeof hints);
+    hints.ai_family = AF_UNSPEC;
+    hints.ai_socktype = SOCK_DGRAM;
+    snprintf(portText, sizeof portText, "%d", port);
+    if (getaddrinfo(host, portText, &hints, &addresses) != 0 || addresses == NULL)
+    {
+        return -1;
+    }
+    int fd = socket(addresses->ai_family, addresses->ai_socktype, addresses->ai_protocol);
+    if (fd < 0)
+    {
+        freeaddrinfo(addresses);
+        return -1;
+    }
+    if (connect(fd, addresses->ai_addr, addresses->ai_addrlen) != 0)
+    {
+        close(fd);
+        freeaddrinfo(addresses);
+        return -1;
+    }
+    freeaddrinfo(addresses);
+    transport->fd = fd;
+    transport->send = probeUdpSend;
+    transport->recv = probeUdpRecv;
+    return fd;
+}
+
+int probeUdpBind(int port)
+{
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0)
+    {
+        return -1;
+    }
+    struct sockaddr_in address;
+    memset(&address, 0, sizeof address);
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    address.sin_port = htons((uint16_t)port);
+    if (bind(fd, (struct sockaddr *)&address, sizeof address) != 0)
+    {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+int probeExchange(const struct probeTransport *transport, const uint8_t *request, size_t requestLength, uint8_t *response, size_t responseSize, size_t *responseLength, int timeoutMs, int retries, int *attempts)
+{
+    int used = 0;
+    int status = probeErrTimeout;
+    for (int attempt = 1; attempt <= retries; attempt++)
+    {
+        used = attempt;
+        if (transport->send(transport->fd, request, requestLength) != 0)
+        {
+            status = probeErrNetwork;
+            break;
+        }
+        size_t received = 0;
+        int recvStatus = transport->recv(transport->fd, response, responseSize, timeoutMs, &received);
+        if (recvStatus == 0)
+        {
+            if (responseLength != NULL)
+            {
+                *responseLength = received;
+            }
+            status = probeOk;
+            break;
+        }
+        if (recvStatus < 0)
+        {
+            status = probeErrNetwork;
+            break;
+        }
+        status = probeErrTimeout;
+    }
+    if (attempts != NULL)
+    {
+        *attempts = used;
+    }
+    return status;
 }

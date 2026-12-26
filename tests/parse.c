@@ -1,4 +1,8 @@
+#include <arpa/inet.h>
+#include <netinet/in.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include "tests.h"
 #include "isakmp.h"
 #include "probe.h"
@@ -200,6 +204,147 @@ static void testVendorTable(void)
     testCheck(probeVendorMatch(NULL, 0) == NULL, "vendor match rejects empty");
 }
 
+static int testBindEphemeral(int fd, struct sockaddr_in *address)
+{
+    memset(address, 0, sizeof *address);
+    address->sin_family = AF_INET;
+    address->sin_port = 0;
+    address->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (bind(fd, (struct sockaddr *)address, sizeof *address) != 0)
+    {
+        return -1;
+    }
+    socklen_t length = sizeof *address;
+    if (getsockname(fd, (struct sockaddr *)address, &length) != 0)
+    {
+        return -1;
+    }
+    return 0;
+}
+
+static int testOpenPair(int *first, int *second)
+{
+    int a = socket(AF_INET, SOCK_DGRAM, 0);
+    int b = socket(AF_INET, SOCK_DGRAM, 0);
+    if (a < 0 || b < 0)
+    {
+        if (a >= 0)
+        {
+            close(a);
+        }
+        if (b >= 0)
+        {
+            close(b);
+        }
+        return -1;
+    }
+    struct sockaddr_in addressA;
+    struct sockaddr_in addressB;
+    if (testBindEphemeral(a, &addressA) != 0 || testBindEphemeral(b, &addressB) != 0 || connect(a, (struct sockaddr *)&addressB, sizeof addressB) != 0 || connect(b, (struct sockaddr *)&addressA, sizeof addressA) != 0)
+    {
+        close(a);
+        close(b);
+        return -1;
+    }
+    *first = a;
+    *second = b;
+    return 0;
+}
+
+static int scriptedSends = 0;
+
+static int scriptedSend(int fd, const uint8_t *data, size_t length)
+{
+    scriptedSends++;
+    return probeUdpSend(fd, data, length);
+}
+
+static int scriptedRecv(int fd, uint8_t *data, size_t size, int timeoutMs, size_t *received)
+{
+    uint8_t sink[ISAKMPMAXLEN];
+    size_t got = 0;
+    if (scriptedSends < 2)
+    {
+        probeUdpRecv(fd, sink, sizeof sink, 1, &got);
+        return 1;
+    }
+    return probeUdpRecv(fd, data, size, timeoutMs, received);
+}
+
+static int silentRecv(int fd, uint8_t *data, size_t size, int timeoutMs, size_t *received)
+{
+    (void)fd;
+    (void)data;
+    (void)size;
+    (void)timeoutMs;
+    (void)received;
+    return 1;
+}
+
+static void testUdpHelpers(void)
+{
+    int a = -1;
+    int b = -1;
+    testCheckInt(testOpenPair(&a, &b), 0, "loopback pair setup");
+    if (a < 0 || b < 0)
+    {
+        return;
+    }
+    uint8_t outgoing[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+    testCheckInt(probeUdpSend(a, outgoing, sizeof outgoing), 0, "udp send ok");
+    uint8_t incoming[64];
+    size_t received = 0;
+    testCheckInt(probeUdpRecv(b, incoming, sizeof incoming, 500, &received), 0, "udp recv ok");
+    testCheckInt(received, 8, "udp recv length");
+    testCheckBytes(incoming, outgoing, 8, "udp recv bytes");
+    testCheckInt(probeUdpRecv(b, incoming, sizeof incoming, 20, &received), 1, "udp recv timeout");
+    close(a);
+    close(b);
+}
+
+static void testRetransmit(void)
+{
+    int a = -1;
+    int b = -1;
+    testCheckInt(testOpenPair(&a, &b), 0, "retransmit pair setup");
+    if (a < 0 || b < 0)
+    {
+        return;
+    }
+    uint8_t response[ISAKMPMAXLEN];
+    size_t responseLength = 0;
+    testHexDecode(testResponseHex, response, sizeof response, &responseLength);
+    probeUdpSend(b, response, responseLength);
+    probeUdpSend(b, response, responseLength);
+    uint8_t request[40];
+    memset(request, 0x61, sizeof request);
+    struct probeTransport transport;
+    transport.fd = a;
+    transport.send = scriptedSend;
+    transport.recv = scriptedRecv;
+    uint8_t reply[ISAKMPMAXLEN];
+    size_t replyLength = 0;
+    int attempts = 0;
+    scriptedSends = 0;
+    int status = probeExchange(&transport, request, sizeof request, reply, sizeof reply, &replyLength, 300, 2, &attempts);
+    testCheckInt(status, probeOk, "retransmit exchange status");
+    testCheckInt(attempts, 2, "retransmit attempts counted");
+    testCheckInt(scriptedSends, 2, "retransmit sends counted");
+    testCheckInt(replyLength, responseLength, "retransmit reply length");
+    testCheckBytes(reply, response, responseLength, "retransmit reply bytes");
+
+    struct probeTransport silent;
+    silent.fd = a;
+    silent.send = probeUdpSend;
+    silent.recv = silentRecv;
+    attempts = 0;
+    status = probeExchange(&silent, request, sizeof request, reply, sizeof reply, &replyLength, 30, 2, &attempts);
+    testCheckInt(status, probeErrTimeout, "silent responder exhausts retries");
+    testCheckInt(attempts, 2, "silent responder attempts counted");
+    close(a);
+    close(b);
+}
+
 void runParseTests(void)
 {
     testResponseHeader();
@@ -208,4 +353,6 @@ void runParseTests(void)
     testLifeRoundtrip();
     testSaTailRejection();
     testVendorTable();
+    testUdpHelpers();
+    testRetransmit();
 }
