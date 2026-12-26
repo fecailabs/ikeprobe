@@ -1,5 +1,6 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -345,6 +346,110 @@ static void testRetransmit(void)
     close(b);
 }
 
+static void testFillConfig(struct probeConfig *config)
+{
+    memset(config, 0, sizeof *config);
+    config->mode = probeModeAggressive;
+    config->timeoutMs = 200;
+    config->retries = 2;
+    snprintf(config->target, sizeof config->target, "127.0.0.1");
+    config->proposal.encryption = enc3des;
+    config->proposal.hash = hashSha1;
+    config->proposal.authentication = authPsk;
+    config->proposal.group = groupModp1024;
+    for (int i = 0; i < 8; i++)
+    {
+        config->initiatorCookie[i] = (uint8_t)(i + 1);
+    }
+    config->idType = identityUserFqdn;
+    config->idProtocol = 0;
+    config->idPort = 0;
+    memcpy(config->idData, "victim@target", 13);
+    config->idLength = 13;
+    memset(config->keyExchange, 0x22, 16);
+    config->keyExchangeLength = 16;
+}
+
+static void testProbeBuilders(void)
+{
+    struct probeConfig config;
+    testFillConfig(&config);
+    uint8_t packet[ISAKMPMAXLEN];
+    size_t length = 0;
+    testCheckInt(probeBuildAggressive(&config, packet, sizeof packet, &length), probeOk, "aggressive build status");
+    testCheckInt(length, 113, "aggressive build length");
+    testCheckHex(packet, testAggressiveHex, "aggressive build vector");
+
+    config.mode = probeModeMain;
+    testCheckInt(probeBuildMain(&config, packet, sizeof packet, &length), probeOk, "main build status");
+    testCheckInt(length, 72, "main build length");
+    testCheckHex(packet, testMainHex, "main build vector");
+
+    config.mode = probeModeAggressive;
+    testCheckInt(probeBuildAggressive(&config, packet, 40, &length), probeErrBuild, "aggressive build rejects small buffer");
+    config.keyExchangeLength = 0;
+    testCheckInt(probeBuildAggressive(&config, packet, sizeof packet, &length), probeErrBuild, "aggressive build rejects empty ke");
+}
+
+static void testProbeRun(void)
+{
+    int a = -1;
+    int b = -1;
+    testCheckInt(testOpenPair(&a, &b), 0, "probe run pair setup");
+    if (a < 0 || b < 0)
+    {
+        return;
+    }
+    uint8_t response[ISAKMPMAXLEN];
+    size_t responseLength = 0;
+    testHexDecode(testResponseHex, response, sizeof response, &responseLength);
+    probeUdpSend(b, response, responseLength);
+    probeUdpSend(b, response, responseLength);
+    struct probeConfig config;
+    testFillConfig(&config);
+    struct probeTransport transport;
+    transport.fd = a;
+    transport.send = scriptedSend;
+    transport.recv = scriptedRecv;
+    struct probeResult result;
+    scriptedSends = 0;
+    testCheckInt(probeRun(&config, &transport, &result), probeOk, "probe run status");
+    testCheckInt(result.attempts, 2, "probe run attempts");
+    testCheckInt(result.status, probeOk, "probe run result status");
+    testCheckStr(result.target, "127.0.0.1", "probe run target");
+    testCheckInt(result.mode, probeModeAggressive, "probe run mode");
+    testCheckInt(result.header.exchange, exchangeAggressive, "probe run header exchange");
+    testCheck(result.hasSa == 1, "probe run has sa");
+    testCheckInt(result.chosen.encryption, enc3des, "probe run chosen encryption");
+    testCheckInt(result.chosen.hash, hashSha1, "probe run chosen hash");
+    testCheckInt(result.chosen.authentication, authPsk, "probe run chosen authentication");
+    testCheckInt(result.chosen.group, groupModp1024, "probe run chosen group");
+    testCheck(result.hasKe == 1, "probe run has ke");
+    testCheckInt(result.keLength, 16, "probe run ke length");
+    testCheck(result.hasNonce == 1, "probe run has nonce");
+    testCheckInt(result.nonceLength, 16, "probe run nonce length");
+    uint8_t nonceExpected[16];
+    memset(nonceExpected, 0x55, sizeof nonceExpected);
+    testCheckBytes(result.nonceData, nonceExpected, 16, "probe run nonce bytes");
+    testCheck(result.hasId == 1, "probe run has id");
+    testCheckInt(result.idType, identityIpv4, "probe run id type");
+    testCheckInt(result.idPort, 500, "probe run id port");
+    testCheckInt(result.vidCount, 2, "probe run vid count");
+    testCheckStr(result.vidNames[0], "Cisco Unity", "probe run vid 0");
+    testCheckStr(result.vidNames[1], "RFC 3947 NAT traversal", "probe run vid 1");
+
+    struct probeTransport silent;
+    silent.fd = a;
+    silent.send = probeUdpSend;
+    silent.recv = silentRecv;
+    struct probeResult timeoutResult;
+    config.timeoutMs = 30;
+    testCheckInt(probeRun(&config, &silent, &timeoutResult), probeErrTimeout, "probe run timeout status");
+    testCheckInt(timeoutResult.attempts, 2, "probe run timeout attempts");
+    close(a);
+    close(b);
+}
+
 void runParseTests(void)
 {
     testResponseHeader();
@@ -355,4 +460,6 @@ void runParseTests(void)
     testVendorTable();
     testUdpHelpers();
     testRetransmit();
+    testProbeBuilders();
+    testProbeRun();
 }

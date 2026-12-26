@@ -53,8 +53,6 @@ struct probeConfig
     size_t idLength;
     uint8_t keyExchange[PROBEKECAP];
     size_t keyExchangeLength;
-    uint8_t nonce[PROBENONCECAP];
-    size_t nonceLength;
 };
 
 struct probeResult

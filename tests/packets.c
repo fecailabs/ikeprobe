@@ -124,7 +124,7 @@ static const char saLifeVectorHex[] =
     "80010005" "80020002" "80030001" "80040002"
     "800b0001" "000c0004" "00000078";
 
-static const char mainVectorHex[] =
+const char testMainHex[] =
     "0102030405060708" "0000000000000000" "01" "10" "02" "00" "00000000" "00000048"
     "0000002c" "00000001" "00000001" "00000020" "01010001" "00000018" "01010000"
     "80010005" "80020002" "80030001" "80040002";
@@ -236,7 +236,7 @@ static void testMainAssembly(void)
     header.exchange = exchangeIdentityProtect;
     int total = isakmpEncodePacket(&header, parts, 1, packet, sizeof packet);
     testCheckInt(total, 72, "main assembly packet length");
-    testCheckHex(packet, mainVectorHex, "main assembly packet vector");
+    testCheckHex(packet, testMainHex, "main assembly packet vector");
 }
 
 static void testRandomFill(void)
